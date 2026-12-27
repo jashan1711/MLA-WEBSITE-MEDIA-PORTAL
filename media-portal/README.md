@@ -26,6 +26,8 @@ Copy `.env.example` to `.env` and set:
 | `DATABASE_PATH` | SQLite file path on persistent storage |
 | `BOOTSTRAP_ADMIN_EMAIL` | Initial admin email, only used when there is no active admin |
 | `BOOTSTRAP_ADMIN_PASSWORD` | Initial admin password (8–128 characters); remove from deployment secrets after first setup |
+| `BOOTSTRAP_EDITOR_EMAIL` | Optional editor account to create on first startup when the email is not registered |
+| `BOOTSTRAP_EDITOR_PASSWORD` | Password for the optional editor bootstrap account (8–128 characters); only used when creating that account |
 | `CLOUDINARY_CLOUD_NAME` | Existing Cloudinary cloud name |
 | `CLOUDINARY_API_KEY` | Cloudinary API key |
 | `CLOUDINARY_API_SECRET` | Server-only Cloudinary secret; never sent to the browser |
@@ -156,6 +158,7 @@ The repository includes a root-level `render.yaml` Blueprint for this portal. In
 Enter these values in Render's environment prompt; keep them in Render, not in Git:
 
 - `BOOTSTRAP_ADMIN_EMAIL` and a unique `BOOTSTRAP_ADMIN_PASSWORD` (8–128 characters)
+- Optionally, `BOOTSTRAP_EDITOR_EMAIL` and `BOOTSTRAP_EDITOR_PASSWORD` to create a persistent editor account on first startup. Set these only in Render's environment settings, not in Git; after successful creation the account remains in SQLite even if you remove these values.
 - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`
 
 The app uses Render's `RENDER_EXTERNAL_URL` automatically for the portal origin and same-origin write protection. If you attach a custom domain, set `PORTAL_ORIGIN` to that exact HTTPS origin. Set `PUBLIC_SITE_ORIGIN` to the exact public-site origin only if browser JavaScript will call the read-only API cross-origin.

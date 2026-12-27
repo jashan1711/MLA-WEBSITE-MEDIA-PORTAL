@@ -2,7 +2,7 @@ import "dotenv/config";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
-import { bootstrapAdministrator } from "./auth.js";
+import { bootstrapAdministrator, bootstrapEditorAccount } from "./auth.js";
 import { app } from "./api.js";
 import { db } from "./db.js";
 
@@ -34,7 +34,8 @@ app.get("/app", (req, res) => {
 
 export async function start() {
   await bootstrapAdministrator();
-  const activeAdmin = db.prepare("SELECT 1 FROM users WHERE role='admin' AND disabled_at IS NULL LIMIT 1").get();
+  await bootstrapEditorAccount();
+  const activeAdmin = db.prepare("SELECT 1 FROM users WHERE role='admin' AND disabled_at IS NULL AND deleted_at IS NULL LIMIT 1").get();
   if (process.env.NODE_ENV === "production" && !activeAdmin) {
     throw new Error("No administrator exists. Configure the bootstrap administrator environment variables before deployment.");
   }

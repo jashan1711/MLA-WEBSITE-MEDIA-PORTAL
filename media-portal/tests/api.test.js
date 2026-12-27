@@ -13,7 +13,7 @@ delete process.env.CLOUDINARY_API_KEY;
 delete process.env.CLOUDINARY_API_SECRET;
 delete process.env.PUBLIC_SITE_ORIGIN;
 
-const [{ app }, { db, nowIso }, { hashToken }] = await Promise.all([
+const [{ app }, { db, nowIso }, { bootstrapEditorAccount, hashToken }] = await Promise.all([
   import("../server/api.js"),
   import("../server/db.js"),
   import("../server/auth.js"),
@@ -55,6 +55,42 @@ test("health check is public and verifies database readiness", async () => {
   const response = await request("/healthz", { authenticated: false });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { status: "ok" });
+});
+
+test("configured bootstrap editor is created once with a hashed password", async () => {
+  const previousEmail = process.env.BOOTSTRAP_EDITOR_EMAIL;
+  const previousPassword = process.env.BOOTSTRAP_EDITOR_PASSWORD;
+  const email = "bootstrap-editor@example.test";
+  const password = "editor-password-123";
+  process.env.BOOTSTRAP_EDITOR_EMAIL = email;
+  process.env.BOOTSTRAP_EDITOR_PASSWORD = password;
+
+  try {
+    await bootstrapEditorAccount();
+    const user = db.prepare("SELECT id,role,password_hash FROM users WHERE email=?").get(email);
+    assert.ok(user);
+    assert.equal(user.role, "editor");
+    assert.notEqual(user.password_hash, password);
+    const initialHash = user.password_hash;
+
+    await bootstrapEditorAccount();
+    assert.equal(db.prepare("SELECT password_hash FROM users WHERE id=?").get(user.id).password_hash, initialHash);
+
+    const login = await request("/api/auth/login", {
+      method: "POST",
+      authenticated: false,
+      headers: { Origin: process.env.RENDER_EXTERNAL_URL },
+      body: { email, password },
+    });
+    assert.equal(login.status, 200);
+    assert.equal((await login.json()).user.role, "editor");
+  } finally {
+    if (previousEmail === undefined) delete process.env.BOOTSTRAP_EDITOR_EMAIL;
+    else process.env.BOOTSTRAP_EDITOR_EMAIL = previousEmail;
+    if (previousPassword === undefined) delete process.env.BOOTSTRAP_EDITOR_PASSWORD;
+    else process.env.BOOTSTRAP_EDITOR_PASSWORD = previousPassword;
+    db.prepare("DELETE FROM users WHERE email=?").run(email);
+  }
 });
 
 test("admins can create, reset, manage, and delete team accounts", async () => {

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
+import { z } from "zod";
 import { db, nowIso } from "./db.js";
 
 export const sessionCookie = "mla_media_session";
@@ -87,4 +88,53 @@ export async function bootstrapAdministrator() {
     `).run(randomBytes(16).toString("hex"), email, passwordHash, nowIso(), nowIso());
   }
   console.info("Bootstrapped the first portal administrator from environment configuration.");
+}
+
+export async function bootstrapEditorAccount() {
+  const configuredEmail = process.env.BOOTSTRAP_EDITOR_EMAIL;
+  const password = process.env.BOOTSTRAP_EDITOR_PASSWORD;
+  if (!configuredEmail && !password) return;
+  if (!configuredEmail || !password) {
+    throw new Error("BOOTSTRAP_EDITOR_EMAIL and BOOTSTRAP_EDITOR_PASSWORD must both be configured.");
+  }
+
+  const parsedEmail = z.string().trim().email().max(254).safeParse(configuredEmail);
+  if (!parsedEmail.success) throw new Error("BOOTSTRAP_EDITOR_EMAIL must be a valid email address.");
+  if (password.length < 8 || password.length > 128) {
+    throw new Error("BOOTSTRAP_EDITOR_PASSWORD must be between 8 and 128 characters.");
+  }
+
+  const email = parsedEmail.data.toLowerCase();
+  const existing = db.prepare(`
+    SELECT role,disabled_at,deleted_at FROM users WHERE email=? COLLATE NOCASE
+  `).get(email);
+  if (existing) {
+    if (existing.role !== "editor" || existing.disabled_at || existing.deleted_at) {
+      throw new Error("The configured bootstrap editor email is already assigned to an inactive or non-editor account.");
+    }
+    return;
+  }
+
+  const admin = db.prepare(`
+    SELECT id FROM users
+    WHERE role='admin' AND disabled_at IS NULL AND deleted_at IS NULL
+    ORDER BY created_at ASC, id ASC LIMIT 1
+  `).get();
+  if (!admin) throw new Error("An active administrator is required to bootstrap the editor account.");
+
+  const id = randomBytes(16).toString("hex");
+  const now = nowIso();
+  const passwordHash = await bcrypt.hash(password, 12);
+  const create = db.transaction(() => {
+    db.prepare(`
+      INSERT INTO users(id,email,display_name,password_hash,role,created_at,updated_at)
+      VALUES (?,?,'',?,'editor',?,?)
+    `).run(id, email, passwordHash, now, now);
+    db.prepare(`
+      INSERT INTO audit_log(actor_id,action,target_user_id,details_json,created_at)
+      VALUES (?,'created_user',?,?,?)
+    `).run(admin.id, id, JSON.stringify({ role: "editor", source: "environment_bootstrap" }), now);
+  });
+  create();
+  console.info("Bootstrapped the configured editor account.");
 }
