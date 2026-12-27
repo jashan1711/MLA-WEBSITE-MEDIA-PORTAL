@@ -5,7 +5,7 @@ export const mediaTagSections = ["photos", "event_photos", "videos"];
 
 const defaultMediaTags = {
   photos: ["gallery-photos"],
-  event_photos: ["gallery-event"],
+  event_photos: ["gallery-event", "gallery-photos"],
   videos: ["gallery-videos"],
 };
 

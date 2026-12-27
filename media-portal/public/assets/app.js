@@ -2,6 +2,8 @@ const typeNames = { photo: "Photos", event: "Event Photos", video: "Videos" };
 const singularNames = { photo: "photo", event: "event photo set", video: "video" };
 const allowedTypes = Object.keys(typeNames);
 const byId = (id) => document.getElementById(id);
+const rememberedViewKey = "mla-media-portal.view";
+const rememberedTypeKey = "mla-media-portal.type";
 const state = {
   user: null,
   view: "dashboard",
@@ -12,6 +14,7 @@ const state = {
   uploadBusy: false,
   tagSettings: null,
   tagSettingsSaving: false,
+  passwordResetUserId: null,
 };
 
 async function api(url, options = {}) {
@@ -80,6 +83,10 @@ function addField(parent, labelText, name, type, value = "", options = {}) {
 
 function showView(view) {
   state.view = view;
+  if (view !== "editor") {
+    sessionStorage.setItem(rememberedViewKey, view);
+    sessionStorage.setItem(rememberedTypeKey, state.type);
+  }
   for (const section of document.querySelectorAll("#dashboard-view,#photos-view,#event-photos-view,#content-view,#editor-view,#team-view,#settings-view")) {
     section.hidden = section.id !== `${view}-view`;
   }
@@ -196,10 +203,20 @@ async function boot() {
     byId("avatar").textContent = (state.user.display_name || state.user.email).slice(0, 1).toUpperCase();
     byId("admin-nav").hidden = state.user.role !== "admin";
     document.querySelector('[data-new-type="video"]').hidden = state.user.role === "contributor";
-    byId("event-photo-drop-zone").hidden = state.user.role === "contributor";
-    byId("event-photo-upload-restricted").hidden = state.user.role !== "contributor";
     bindEvents();
-    await loadDashboard();
+    const rememberedView = sessionStorage.getItem(rememberedViewKey);
+    const rememberedType = sessionStorage.getItem(rememberedTypeKey);
+    if (rememberedView === "photos") await openPhotos();
+    else if (rememberedView === "event-photos") await openEventPhotos();
+    else if (rememberedView === "content" && allowedTypes.includes(rememberedType)) {
+      await openList(rememberedType);
+    } else if (rememberedView === "team" && state.user.role === "admin") {
+      await openTeam();
+    } else if (rememberedView === "settings" && state.user.role === "admin") {
+      await openSettings();
+    } else {
+      await loadDashboard();
+    }
   } catch {
     window.location.replace("/login");
   }
@@ -288,9 +305,6 @@ async function openEventPhotos() {
 async function openPhotos() {
   state.type = "photo";
   showView("photos");
-  const canPublishPhotos = ["admin", "editor"].includes(state.user.role);
-  byId("photo-drop-zone").hidden = !canPublishPhotos;
-  byId("photo-upload-restricted").hidden = canPublishPhotos;
   byId("photo-upload-error").hidden = true;
   await loadPhotoGallery();
 }
@@ -317,11 +331,18 @@ async function loadEventPhotoAlbums() {
 }
 
 function renderEventPhotoAlbum(event) {
-  const card = element("article", "event-album-card");
-  const heading = element("div", "event-album-heading");
-  heading.append(element("strong", "", event.title));
+  const card = document.createElement("details");
+  card.className = "event-album-card";
+  card.open = true;
+  card.dataset.photoCount = String(event.photo_count);
+  const heading = document.createElement("summary");
+  heading.className = "event-album-heading";
+  heading.append(
+    element("strong", "", event.title),
+    element("small", "", `${event.photo_count} ${event.photo_count === 1 ? "photo" : "photos"}`),
+  );
+  card.append(heading);
   const albumActions = element("div", "event-album-actions");
-  albumActions.append(element("small", "", `${event.photo_count} ${event.photo_count === 1 ? "photo" : "photos"}`));
   if (["admin", "editor"].includes(state.user.role)) {
     const removeAlbum = element("button", "text-button danger-text", "Delete set");
     removeAlbum.type = "button";
@@ -329,27 +350,52 @@ function renderEventPhotoAlbum(event) {
     removeAlbum.setAttribute("aria-label", `Delete ${event.title} event photo set`);
     albumActions.append(removeAlbum);
   }
-  heading.append(albumActions);
-  card.append(heading);
+  if (albumActions.childElementCount) card.append(albumActions);
   const images = element("div", "event-album-images");
-  for (const photo of event.photos) {
+  for (const [index, photo] of event.photos.entries()) {
     const photoCard = element("div", "event-album-photo");
+    photoCard.hidden = index >= 2;
     const image = document.createElement("img");
     image.src = photo.image_url;
     image.alt = `${event.title} event photo`;
     image.loading = "lazy";
     photoCard.append(image);
+    const photoActions = element("div", "event-photo-actions");
+    const published = Boolean(photo.published_at);
+    photoActions.append(element(
+      "span",
+      `status status-${published ? "published" : "draft"}`,
+      published ? "Published" : "Unpublished",
+    ));
     if (["admin", "editor"].includes(state.user.role)) {
-      const removePhoto = element("button", "event-photo-delete", "Delete");
+      const buttons = element("div", "event-photo-buttons");
+      const publication = element("button", "event-photo-publish", published ? "Unpublish" : "Publish");
+      publication.type = "button";
+      publication.dataset.eventPhotoId = photo.public_id;
+      publication.dataset.eventId = event.id;
+      publication.dataset.published = String(!published);
+      publication.setAttribute("aria-label", `${published ? "Unpublish" : "Publish"} photo from ${event.title}`);
+      buttons.append(publication);
+      const removePhoto = element("button", "event-photo-delete", "🗑");
       removePhoto.type = "button";
       removePhoto.dataset.deleteEventPhoto = photo.public_id;
       removePhoto.dataset.eventId = event.id;
       removePhoto.setAttribute("aria-label", `Delete photo from ${event.title}`);
-      photoCard.append(removePhoto);
+      removePhoto.title = "Delete photo";
+      buttons.append(removePhoto);
+      photoActions.append(buttons);
     }
+    photoCard.append(photoActions);
     images.append(photoCard);
   }
   card.append(images);
+  if (event.photos.length > 2) {
+    const showMore = element("button", "text-button event-album-more", `Show ${event.photos.length - 2} more photos`);
+    showMore.type = "button";
+    showMore.dataset.toggleEventPhotos = "";
+    showMore.setAttribute("aria-expanded", "false");
+    card.append(showMore);
+  }
   byId("event-photo-albums").append(card);
 }
 
@@ -568,6 +614,20 @@ async function deleteEventPhoto(eventId, publicId) {
     await api("/api/event-photos/photos", {
       method: "DELETE",
       body: JSON.stringify({ event_id: eventId, public_id: publicId }),
+    });
+    await Promise.all([loadEventPhotoAlbums(), loadDashboard()]);
+  } catch (error) {
+    setGlobalError(error.message);
+  }
+}
+
+async function setEventPhotoPublication(eventId, publicId, published) {
+  const action = published ? "publish" : "unpublish";
+  if (!window.confirm(`${action[0].toUpperCase()}${action.slice(1)} this photo ${published ? "to" : "from"} the public event gallery?`)) return;
+  try {
+    await api("/api/event-photos/photos/publication", {
+      method: "POST",
+      body: JSON.stringify({ event_id: eventId, public_id: publicId, published }),
     });
     await Promise.all([loadEventPhotoAlbums(), loadDashboard()]);
   } catch (error) {
@@ -1216,6 +1276,26 @@ function bindEvents() {
     if (button) void setPhotoPublication(button.dataset.photoId, button.dataset.published === "true");
   });
   byId("event-photo-albums").addEventListener("click", (event) => {
+    const togglePhotos = event.target.closest("[data-toggle-event-photos]");
+    if (togglePhotos) {
+      const album = togglePhotos.closest(".event-album-card");
+      const expanded = togglePhotos.getAttribute("aria-expanded") !== "true";
+      album.querySelectorAll(".event-album-photo").forEach((photo, index) => {
+        photo.hidden = !expanded && index >= 2;
+      });
+      togglePhotos.setAttribute("aria-expanded", String(expanded));
+      togglePhotos.textContent = expanded ? "Show fewer photos" : `Show ${album.querySelectorAll(".event-album-photo").length - 2} more photos`;
+      return;
+    }
+    const publication = event.target.closest("[data-event-photo-id]");
+    if (publication) {
+      void setEventPhotoPublication(
+        publication.dataset.eventId,
+        publication.dataset.eventPhotoId,
+        publication.dataset.published === "true",
+      );
+      return;
+    }
     const removePhoto = event.target.closest("[data-delete-event-photo]");
     if (removePhoto) {
       void deleteEventPhoto(removePhoto.dataset.eventId, removePhoto.dataset.deleteEventPhoto);
@@ -1225,13 +1305,15 @@ function bindEvents() {
     if (removeAlbum) {
       const album = removeAlbum.closest(".event-album-card");
       const title = album.querySelector(".event-album-heading strong").textContent;
-      const photoCount = Number(album.querySelector(".event-album-actions small").textContent.split(" ")[0]);
+      const photoCount = Number(album.dataset.photoCount);
       void deleteEventAlbum(removeAlbum.dataset.deleteEventAlbum, title, photoCount);
     }
   });
   byId("logout").addEventListener("click", async () => {
     try {
       await api("/api/auth/logout", { method: "POST" });
+      sessionStorage.removeItem(rememberedViewKey);
+      sessionStorage.removeItem(rememberedTypeKey);
       window.location.replace("/login");
     } catch (error) {
       setGlobalError(error.message);
@@ -1252,15 +1334,27 @@ function bindEvents() {
     const button = event.target.closest("[data-action]");
     if (button) void handleRowAction(button.dataset.action, button.dataset.id);
   });
-  byId("invite-form").addEventListener("submit", (event) => void inviteUser(event));
+  byId("team-account-form").addEventListener("submit", (event) => void createTeamUser(event));
   byId("team-body").addEventListener("change", (event) => {
     const select = event.target.closest("[data-role-id]");
     if (select) void updateRole(select.dataset.roleId, select.value);
   });
   byId("team-body").addEventListener("click", (event) => {
+    const reset = event.target.closest("[data-reset-password-id]");
+    if (reset) {
+      openTeamPasswordDialog(reset.dataset.resetPasswordId, reset.dataset.resetPasswordEmail);
+      return;
+    }
+    const remove = event.target.closest("[data-delete-user-id]");
+    if (remove) {
+      void deleteTeamUser(remove.dataset.deleteUserId, remove.dataset.deleteUserEmail);
+      return;
+    }
     const button = event.target.closest("[data-disable-id]");
     if (button) void setUserDisabled(button.dataset.disableId, button.dataset.disabled === "true");
   });
+  byId("team-password-form").addEventListener("submit", (event) => void resetTeamPassword(event));
+  byId("team-password-cancel").addEventListener("click", () => byId("team-password-dialog").close());
   document.querySelector("[data-new-choice]").addEventListener("click", () => {
     const choice = window.prompt("Create event photos, a photo, or a video:");
     const chosen = ({
@@ -1273,38 +1367,31 @@ function bindEvents() {
   });
 }
 
-async function inviteUser(event) {
+async function createTeamUser(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('button[type="submit"]');
   button.disabled = true;
-  byId("invite-result").hidden = true;
+  byId("team-account-error").hidden = true;
+  byId("team-account-status").textContent = "";
   try {
     const values = new FormData(form);
-    const result = await api("/api/admin/invitations", {
+    await api("/api/admin/users", {
       method: "POST",
-      body: JSON.stringify({ email: values.get("email"), role: values.get("role") }),
+      body: JSON.stringify({
+        display_name: values.get("display_name"),
+        email: values.get("email"),
+        password: values.get("password"),
+        role: values.get("role"),
+      }),
     });
-    const output = byId("invite-result");
-    output.replaceChildren(element("strong", "", "Invitation link created"));
-    const link = document.createElement("a");
-    link.href = result.invite_url;
-    link.textContent = result.invite_url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    output.append(document.createElement("br"), link, element("p", "muted", `Expires ${formatDate(result.expires_at)}. Share this link through an approved private channel.`));
-    const copy = element("button", "button secondary", "Copy link");
-    copy.type = "button";
-    copy.addEventListener("click", async () => {
-      await navigator.clipboard.writeText(result.invite_url);
-      copy.textContent = "Copied";
-    });
-    output.append(copy);
-    output.hidden = false;
+    const email = values.get("email");
     form.reset();
     await loadTeam();
+    byId("team-account-status").textContent = `Account created for ${email}. Share the initial password securely.`;
   } catch (error) {
-    setGlobalError(error.message);
+    byId("team-account-error").textContent = error.message;
+    byId("team-account-error").hidden = false;
   } finally {
     button.disabled = false;
   }
@@ -1337,18 +1424,84 @@ async function loadTeam() {
         select.append(option);
       }
       select.value = member.role;
+      select.disabled = Boolean(member.disabled_at) || (member.id === state.user.id && member.role === "admin");
       role.append(select);
       const joined = element("td", "", new Date(member.created_at).toLocaleDateString());
       const actions = element("td", "team-actions");
+      const reset = element("button", "text-button", "Reset password");
+      reset.type = "button";
+      reset.dataset.resetPasswordId = member.id;
+      reset.dataset.resetPasswordEmail = member.email;
+      actions.append(reset);
       if (member.id !== state.user.id) {
         const disable = actionButton(member.disabled_at ? "Enable" : "Disable", "unused", member.id, "danger-text");
         disable.dataset.disableId = member.id;
         disable.dataset.disabled = String(Boolean(member.disabled_at));
         actions.append(disable);
+        const remove = element("button", "text-button danger-text", "Delete");
+        remove.type = "button";
+        remove.dataset.deleteUserId = member.id;
+        remove.dataset.deleteUserEmail = member.email;
+        actions.append(remove);
       }
       row.append(info, role, joined, actions);
       body.append(row);
     }
+  } catch (error) {
+    setGlobalError(error.message);
+  }
+}
+
+function openTeamPasswordDialog(id, email) {
+  state.passwordResetUserId = id;
+  byId("team-password-title").textContent = `Reset password for ${email}`;
+  byId("team-password-form").reset();
+  byId("team-password-error").hidden = true;
+  byId("team-password-dialog").showModal();
+  byId("team-new-password").focus();
+}
+
+async function resetTeamPassword(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const password = byId("team-new-password").value;
+  const confirmation = byId("team-confirm-password").value;
+  const error = byId("team-password-error");
+  if (password !== confirmation) {
+    error.textContent = "The passwords do not match.";
+    error.hidden = false;
+    return;
+  }
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  error.hidden = true;
+  try {
+    const result = await api(`/api/admin/users/${encodeURIComponent(state.passwordResetUserId)}/password`, {
+      method: "PATCH",
+      body: JSON.stringify({ password }),
+    });
+    if (result.signed_out) {
+      window.location.replace("/login");
+      return;
+    }
+    byId("team-password-dialog").close();
+    form.reset();
+    byId("team-account-status").textContent = "Password reset. The account must use the new password at its next sign-in.";
+    await loadTeam();
+  } catch (caught) {
+    error.textContent = caught.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function deleteTeamUser(id, email) {
+  if (!window.confirm(`Delete the account for ${email}? Their access will be revoked and their credentials removed.`)) return;
+  try {
+    await api(`/api/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" });
+    byId("team-account-status").textContent = `Account deleted for ${email}.`;
+    await loadTeam();
   } catch (error) {
     setGlobalError(error.message);
   }

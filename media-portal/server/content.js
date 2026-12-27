@@ -28,8 +28,10 @@ function makeVideoSlug(title) {
 export function getItem(id) {
   return parseContentRow(db.prepare(`
     SELECT content_items.*,
-      coalesce(nullif(creator.display_name,''), creator.email) AS created_by_name,
-      coalesce(nullif(editor.display_name,''), editor.email) AS updated_by_name
+      CASE WHEN json_extract(content_items.data_json, '$.cdn_imported')=1
+        THEN 'Cloudinary import' ELSE coalesce(nullif(creator.display_name,''), creator.email) END AS created_by_name,
+      CASE WHEN json_extract(content_items.data_json, '$.cdn_imported')=1
+        THEN 'Cloudinary import' ELSE coalesce(nullif(editor.display_name,''), editor.email) END AS updated_by_name
     FROM content_items
     LEFT JOIN users AS creator ON creator.id = content_items.created_by
     LEFT JOIN users AS editor ON editor.id = content_items.updated_by
@@ -203,6 +205,7 @@ async function unpublishEventPhotos(assets) {
   const changes = [];
   try {
     for (const asset of assets) {
+      if (!asset.published_at) continue;
       const rollback = await syncPhotoPublication(
         photoPublicationItem(asset, true),
         { public_id: asset.public_id, tags: asset.tags },
@@ -292,24 +295,28 @@ export async function deleteEventPhotoAsset(user, eventId, publicId) {
   if (!event) return { error: "Event photo set not found.", status: 404 };
   if (!["admin", "editor"].includes(user.role)) return { error: "Only editors and admins can delete event photos.", status: 403 };
   const assetRow = db.prepare(`
-    SELECT public_id,tags_json FROM event_photo_assets WHERE event_id=? AND public_id=?
+    SELECT public_id,tags_json,published_at FROM event_photo_assets WHERE event_id=? AND public_id=?
   `).get(eventId, publicId);
   if (!assetRow) return { error: "Event photo not found.", status: 404 };
-  if (!isCloudinaryConfigured()) {
+  if (assetRow.published_at && !isCloudinaryConfigured()) {
     return { error: "Cloudinary image storage is not configured, so this event photo cannot be unpublished.", status: 503 };
   }
 
-  const asset = { public_id: assetRow.public_id, tags: JSON.parse(assetRow.tags_json) };
+  const asset = { public_id: assetRow.public_id, tags: JSON.parse(assetRow.tags_json), published_at: assetRow.published_at };
   let rollback = null;
   try {
-    rollback = await syncPhotoPublication(
-      photoPublicationItem(asset, true),
-      { public_id: asset.public_id, tags: asset.tags },
-      "draft",
-    );
+    if (asset.published_at) {
+      rollback = await syncPhotoPublication(
+        photoPublicationItem(asset, true),
+        { public_id: asset.public_id, tags: asset.tags },
+        "draft",
+      );
+    }
     const commit = db.transaction(() => {
-      const deleted = db.prepare("DELETE FROM event_photo_assets WHERE event_id=? AND public_id=?")
-        .run(eventId, publicId);
+      const deleted = db.prepare(`
+        DELETE FROM event_photo_assets
+        WHERE event_id=? AND public_id=? AND published_at IS ?
+      `).run(eventId, publicId, asset.published_at);
       if (deleted.changes !== 1) throw Object.assign(new Error("Event photo changed while you were deleting it."), { code: "CONFLICT" });
       writeAudit(user.id, "deleted", eventId, null, {
         type: "event_photo", event_title: event.title, public_id: asset.public_id,
@@ -332,6 +339,58 @@ export async function deleteEventPhotoAsset(user, eventId, publicId) {
   }
 }
 
+export async function setEventPhotoPublication(user, eventId, publicId, published) {
+  if (!["admin", "editor"].includes(user.role)) {
+    return { error: "Only editors and admins can publish event photos.", status: 403 };
+  }
+  const event = db.prepare(`
+    SELECT id,title FROM content_items
+    WHERE id=? AND type='event' AND json_extract(data_json, '$.event_tag') IS NOT NULL
+  `).get(eventId);
+  if (!event) return { error: "Event photo set not found.", status: 404 };
+  const asset = db.prepare(`
+    SELECT public_id,tags_json,published_at FROM event_photo_assets WHERE event_id=? AND public_id=?
+  `).get(eventId, publicId);
+  if (!asset) return { error: "Event photo not found.", status: 404 };
+  const wasPublished = Boolean(asset.published_at);
+  if (wasPublished === published) return { updated: true, published: wasPublished };
+  if (!isCloudinaryConfigured()) {
+    return { error: "Cloudinary image storage is not configured, so this event photo cannot be updated.", status: 503 };
+  }
+
+  const tags = JSON.parse(asset.tags_json);
+  let rollback = null;
+  try {
+    rollback = await syncPhotoPublication(
+      photoPublicationItem({ public_id: asset.public_id, tags }, wasPublished),
+      { public_id: asset.public_id, tags },
+      published ? "published" : "draft",
+    );
+    const publishedAt = published ? nowIso() : null;
+    const commit = db.transaction(() => {
+      const update = db.prepare(`
+        UPDATE event_photo_assets SET published_at=?
+        WHERE event_id=? AND public_id=? AND published_at IS ?
+      `).run(publishedAt, eventId, publicId, asset.published_at);
+      if (update.changes !== 1) {
+        throw Object.assign(new Error("Event photo changed while its publication was being updated."), { code: "CONFLICT" });
+      }
+      writeAudit(user.id, published ? "published" : "unpublished", eventId, null, {
+        type: "event_photo", event_title: event.title, public_id: asset.public_id,
+      });
+    });
+    commit();
+    return { updated: true, published };
+  } catch (error) {
+    if (rollback) await rollbackCloudinaryChanges([{ rollback, publicId: asset.public_id }]);
+    if (error.code === "CONFLICT") return { error: error.message, status: 409 };
+    if (error.message === "Cloudinary could not update photo publication tags.") {
+      return { error: error.message, status: 502 };
+    }
+    throw error;
+  }
+}
+
 export async function deleteEventAlbum(user, eventId) {
   if (!["admin", "editor"].includes(user.role)) {
     return { error: "Only editors and admins can delete event photo sets.", status: 403 };
@@ -342,12 +401,13 @@ export async function deleteEventAlbum(user, eventId) {
   `).get(eventId);
   if (!event) return { error: "Event photo set not found.", status: 404 };
   const assets = db.prepare(`
-    SELECT public_id,tags_json FROM event_photo_assets WHERE event_id=? ORDER BY public_id
+    SELECT public_id,tags_json,published_at FROM event_photo_assets WHERE event_id=? ORDER BY public_id
   `).all(eventId).map((asset) => ({
     public_id: asset.public_id,
     tags: JSON.parse(asset.tags_json),
+    published_at: asset.published_at,
   }));
-  if (assets.length && !isCloudinaryConfigured()) {
+  if (assets.some((asset) => asset.published_at) && !isCloudinaryConfigured()) {
     return { error: "Cloudinary image storage is not configured, so this event photo set cannot be unpublished.", status: 503 };
   }
   const unpublished = await unpublishEventPhotos(assets);
@@ -355,9 +415,11 @@ export async function deleteEventAlbum(user, eventId) {
 
   try {
     const commit = db.transaction(() => {
-      const currentIds = db.prepare("SELECT public_id FROM event_photo_assets WHERE event_id=? ORDER BY public_id")
-        .all(eventId).map((asset) => asset.public_id);
-      if (JSON.stringify(currentIds) !== JSON.stringify(assets.map((asset) => asset.public_id))) {
+      const currentPublication = db.prepare(`
+        SELECT public_id,published_at FROM event_photo_assets WHERE event_id=? ORDER BY public_id
+      `).all(eventId);
+      const originalPublication = assets.map(({ public_id, published_at }) => ({ public_id, published_at }));
+      if (JSON.stringify(currentPublication) !== JSON.stringify(originalPublication)) {
         throw Object.assign(new Error("Event photos changed while you were deleting the set."), { code: "CONFLICT" });
       }
       db.prepare("DELETE FROM event_photo_assets WHERE event_id=?").run(eventId);
@@ -425,8 +487,10 @@ export function visibleItems(user, filters) {
   const perPage = Math.min(50, Math.max(1, Number.parseInt(filters.per_page, 10) || 20));
   const rows = db.prepare(`
     SELECT content_items.*,
-      coalesce(nullif(creator.display_name,''), creator.email) AS created_by_name,
-      coalesce(nullif(editor.display_name,''), editor.email) AS updated_by_name
+      CASE WHEN json_extract(content_items.data_json, '$.cdn_imported')=1
+        THEN 'Cloudinary import' ELSE coalesce(nullif(creator.display_name,''), creator.email) END AS created_by_name,
+      CASE WHEN json_extract(content_items.data_json, '$.cdn_imported')=1
+        THEN 'Cloudinary import' ELSE coalesce(nullif(editor.display_name,''), editor.email) END AS updated_by_name
     FROM content_items
     LEFT JOIN users AS creator ON creator.id = content_items.created_by
     LEFT JOIN users AS editor ON editor.id = content_items.updated_by
@@ -443,8 +507,10 @@ export function getDashboard(user) {
     .get(...baseValues, status).count;
   const rows = db.prepare(`
     SELECT content_items.*,
-      coalesce(nullif(creator.display_name,''), creator.email) AS created_by_name,
-      coalesce(nullif(editor.display_name,''), editor.email) AS updated_by_name
+      CASE WHEN json_extract(content_items.data_json, '$.cdn_imported')=1
+        THEN 'Cloudinary import' ELSE coalesce(nullif(creator.display_name,''), creator.email) END AS created_by_name,
+      CASE WHEN json_extract(content_items.data_json, '$.cdn_imported')=1
+        THEN 'Cloudinary import' ELSE coalesce(nullif(editor.display_name,''), editor.email) END AS updated_by_name
     FROM content_items
     LEFT JOIN users AS creator ON creator.id = content_items.created_by
     LEFT JOIN users AS editor ON editor.id = content_items.updated_by
@@ -454,6 +520,7 @@ export function getDashboard(user) {
     SELECT count(DISTINCT content_items.id) AS count FROM content_items
     JOIN event_photo_assets ON event_photo_assets.event_id = content_items.id
     WHERE content_items.type='event' AND content_items.status='published'
+      AND event_photo_assets.published_at IS NOT NULL
   `).get().count;
   const activity = db.prepare(`
     SELECT audit_log.id,audit_log.action,audit_log.created_at,users.display_name,users.email,
@@ -484,5 +551,8 @@ export function getDashboard(user) {
 }
 
 export function getTeamUsers() {
-  return db.prepare("SELECT id,email,display_name,role,created_at,disabled_at FROM users ORDER BY created_at").all();
+  return db.prepare(`
+    SELECT id,email,display_name,role,created_at,disabled_at
+    FROM users WHERE deleted_at IS NULL ORDER BY created_at
+  `).all();
 }

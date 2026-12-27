@@ -26,10 +26,6 @@ app.get("/login", (req, res) => {
   res.set("Cache-Control", "no-store");
   return res.sendFile(path.join(publicDirectory, "login.html"));
 });
-app.get("/accept-invite", (_req, res) => {
-  res.set("Cache-Control", "no-store");
-  return res.sendFile(path.join(publicDirectory, "accept-invite.html"));
-});
 app.get("/app", (req, res) => {
   if (!req.user) return res.redirect("/login");
   res.set("Cache-Control", "no-store");

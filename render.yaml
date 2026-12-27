@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: 0.5c-512mb
     rootDir: media-portal
-    buildCommand: npm ci
+    buildCommand: npm ci && npm run lint && npm test
     startCommand: npm start
     healthCheckPath: /healthz
     disk:

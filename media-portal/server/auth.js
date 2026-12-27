@@ -39,16 +39,16 @@ export function attachSession(req, _res, next) {
   const token = req.cookies?.[sessionCookie];
   if (!token || token.length > 128) return next();
   const row = db.prepare(`
-    SELECT users.id, users.email, users.display_name, users.role, users.disabled_at, sessions.expires_at
+    SELECT users.id, users.email, users.display_name, users.role, users.disabled_at, users.deleted_at, sessions.expires_at
     FROM sessions JOIN users ON users.id = sessions.user_id
     WHERE sessions.token_hash = ?
   `).get(hashToken(token));
   if (!row) return next();
-  if (row.disabled_at || row.expires_at <= nowIso()) {
+  if (row.disabled_at || row.deleted_at || row.expires_at <= nowIso()) {
     db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
     return next();
   }
-  const { disabled_at: _disabled, expires_at: _expiry, ...user } = row;
+  const { disabled_at: _disabled, deleted_at: _deleted, expires_at: _expiry, ...user } = row;
   req.user = user;
   next();
 }
@@ -67,14 +67,14 @@ export function requireRole(...allowedRoles) {
 }
 
 export async function bootstrapAdministrator() {
-  if (db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND disabled_at IS NULL LIMIT 1").get()) return;
+  if (db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND disabled_at IS NULL AND deleted_at IS NULL LIMIT 1").get()) return;
   const email = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.BOOTSTRAP_ADMIN_PASSWORD;
   if (!email || !password) {
     console.warn("No administrator exists. Configure BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD to bootstrap one.");
     return;
   }
-  if (password.length < 12 || password.length > 128) throw new Error("BOOTSTRAP_ADMIN_PASSWORD must be between 12 and 128 characters.");
+  if (password.length < 8 || password.length > 128) throw new Error("BOOTSTRAP_ADMIN_PASSWORD must be between 8 and 128 characters.");
   const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email);
   const passwordHash = await bcrypt.hash(password, 12);
   if (existing) {

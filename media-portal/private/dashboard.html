@@ -59,10 +59,9 @@
 
       <section id="photos-view" hidden>
         <header class="page-header">
-          <div><p class="eyebrow">PHOTO GALLERY</p><h1>Photos</h1><p class="muted">Drop images here or choose files. Successful uploads are published to the Cloudinary gallery.</p></div>
+          <div><p class="eyebrow">PHOTO GALLERY</p><h1>Photos</h1><p class="muted">Drop images here or choose files. Uploads are published immediately; only editors and admins can unpublish or delete them.</p></div>
         </header>
         <section class="panel photo-upload-panel">
-          <p id="photo-upload-restricted" class="notice error" hidden>Only editors and admins can upload photos directly to the public gallery.</p>
           <label id="photo-drop-zone" class="photo-drop-zone" for="photos-picker">
             <input id="photos-picker" class="photo-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/avif" multiple>
             <span class="photo-drop-icon" aria-hidden="true">＋</span>
@@ -82,10 +81,9 @@
 
       <section id="event-photos-view" hidden>
         <header class="page-header">
-          <div><p class="eyebrow">EVENT GALLERIES</p><h1>Event Photos</h1><p class="muted">Add an event title, then drop or choose photos. Uploads publish with the event gallery tags and an ename- title tag.</p></div>
+          <div><p class="eyebrow">EVENT GALLERIES</p><h1>Event Photos</h1><p class="muted">Add an event title, then drop or choose photos. Uploads publish immediately; only editors and admins can unpublish or delete them.</p></div>
         </header>
         <section class="panel photo-upload-panel">
-          <p id="event-photo-upload-restricted" class="notice error" hidden>Only editors and admins can upload event photos.</p>
           <label class="event-title-field">Event title<input id="event-photo-title" type="text" maxlength="180" required placeholder="e.g. Community health camp"></label>
           <label id="event-photo-drop-zone" class="photo-drop-zone" for="event-photos-picker">
             <input id="event-photos-picker" class="photo-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/avif" multiple>
@@ -142,19 +140,22 @@
       </section>
 
       <section id="team-view" hidden>
-        <header class="page-header"><div><p class="eyebrow">ADMINISTRATION</p><h1>Team access</h1><p class="muted">Invite authorized media staff and keep their permissions current.</p></div></header>
+        <header class="page-header"><div><p class="eyebrow">ADMINISTRATION</p><h1>Team access</h1><p class="muted">Create accounts, manage roles, reset passwords, and remove access.</p></div></header>
         <div class="team-layout">
           <section class="panel team-panel"><div class="section-heading"><div><p class="eyebrow">PEOPLE</p><h2>Team members</h2></div></div>
-            <div class="table-scroll"><table><thead><tr><th>Member</th><th>Role</th><th>Joined</th></tr></thead><tbody id="team-body"></tbody></table></div>
+            <div class="table-scroll"><table><thead><tr><th>Member</th><th>Role</th><th>Joined</th><th>Actions</th></tr></thead><tbody id="team-body"></tbody></table></div>
           </section>
-          <section class="panel invite-panel"><div class="section-heading"><div><p class="eyebrow">CONTROLLED ACCESS</p><h2>Invite a teammate</h2></div></div>
-            <p class="muted">Create a single-use invitation link. Share it with the teammate through your approved channel.</p>
-            <form id="invite-form" class="stack">
-              <label>Email address<input name="email" type="email" required maxlength="254"></label>
+          <section class="panel account-panel"><div class="section-heading"><div><p class="eyebrow">CONTROLLED ACCESS</p><h2>Create an account</h2></div></div>
+            <p class="muted">Set an initial password and share it with the teammate through a secure channel. Passwords are stored as hashes in the server database.</p>
+            <form id="team-account-form" class="stack">
+              <label>Name<input name="display_name" autocomplete="name" maxlength="120"></label>
+              <label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254"></label>
+              <label>Initial password<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
               <label>Role<select name="role"><option value="contributor">Contributor</option><option value="editor">Editor</option><option value="admin">Admin</option></select></label>
-              <button class="button primary" type="submit">Create invitation link</button>
+              <p id="team-account-error" class="form-error" role="alert" hidden></p>
+              <p id="team-account-status" class="form-status" role="status" aria-live="polite"></p>
+              <button class="button primary" type="submit">Create account</button>
             </form>
-            <div id="invite-result" class="invite-result" hidden></div>
           </section>
         </div>
       </section>
@@ -175,6 +176,18 @@
   <dialog id="preview-dialog" class="preview-dialog">
     <form method="dialog" class="dialog-close"><button class="icon-button" aria-label="Close preview">×</button></form>
     <div id="preview-content"></div>
+  </dialog>
+  <dialog id="team-password-dialog" class="preview-dialog">
+    <form id="team-password-form" class="stack">
+      <div><p class="eyebrow">TEAM ACCESS</p><h2 id="team-password-title">Reset password</h2></div>
+      <label>New password<input id="team-new-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+      <label>Confirm new password<input id="team-confirm-password" name="confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+      <p id="team-password-error" class="form-error" role="alert" hidden></p>
+      <div class="button-row">
+        <button id="team-password-cancel" class="button secondary" type="button">Cancel</button>
+        <button class="button primary" type="submit">Save password</button>
+      </div>
+    </form>
   </dialog>
 </body>
 </html>

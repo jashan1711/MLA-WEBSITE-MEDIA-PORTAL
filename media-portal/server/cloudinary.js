@@ -2,6 +2,8 @@ import { v2 as cloudinary } from "cloudinary";
 import { getSectionTags } from "./settings.js";
 
 const draftTag = "media-portal-draft";
+const mediaSearchCacheDuration = 60_000;
+const mediaSearchCache = new Map();
 
 export function isCloudinaryConfigured() {
   return Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
@@ -15,6 +17,74 @@ function configure() {
     api_secret: process.env.CLOUDINARY_API_SECRET,
     secure: true,
   });
+}
+
+async function fetchTaggedImages(tags, includeContext) {
+  configure();
+  const searchTags = [...new Set(tags)].sort();
+  if (!searchTags.length) return [];
+  const cacheKey = `${includeContext ? "events" : "photos"}:${searchTags.join(",")}`;
+  const cached = mediaSearchCache.get(cacheKey);
+  if (cached?.expiresAt > Date.now()) return cached.promise;
+
+  const expression = `resource_type:image AND (${searchTags.map((tag) => `tags=${tag}`).join(" OR ")})`;
+  const promise = (async () => {
+    const resources = [];
+    let cursor;
+    do {
+      let search = cloudinary.search.expression(expression)
+        .with_field(includeContext ? ["tags", "context"] : "tags")
+        .sort_by("created_at", "desc")
+        .max_results(500);
+      if (cursor) search = search.next_cursor(cursor);
+      const result = await search.execute();
+      if (!Array.isArray(result.resources)) throw new Error("Cloudinary returned an invalid photo search result.");
+      resources.push(...result.resources);
+      cursor = result.next_cursor;
+    } while (cursor);
+
+    return resources.map((asset) => {
+      const imageUrl = new URL(asset.secure_url);
+      if (typeof asset.public_id !== "string" || !asset.public_id
+        || imageUrl.protocol !== "https:" || imageUrl.hostname !== "res.cloudinary.com"
+        || !Number.isInteger(asset.width) || asset.width < 1
+        || !Number.isInteger(asset.height) || asset.height < 1
+        || !Array.isArray(asset.tags)
+        || !Number.isFinite(Date.parse(asset.created_at))) {
+        throw new Error("Cloudinary returned an invalid photo record.");
+      }
+      const matchedTags = asset.tags.filter((tag) => searchTags.includes(tag)
+        || (includeContext && /^ename-[A-Za-z0-9_-]+$/.test(tag)));
+      if (!matchedTags.some((tag) => searchTags.includes(tag))) {
+        throw new Error("Cloudinary returned a photo without a gallery tag.");
+      }
+      return {
+        public_id: asset.public_id,
+        image_url: asset.secure_url,
+        width: asset.width,
+        height: asset.height,
+        created_at: asset.created_at,
+        tags: matchedTags,
+        ...(includeContext ? { context: asset.context } : {}),
+      };
+    });
+  })();
+
+  mediaSearchCache.set(cacheKey, { expiresAt: Date.now() + mediaSearchCacheDuration, promise });
+  try {
+    return await promise;
+  } catch (error) {
+    mediaSearchCache.delete(cacheKey);
+    throw error;
+  }
+}
+
+export function fetchPublishedPhotos(tags) {
+  return fetchTaggedImages(tags, false);
+}
+
+export function fetchPublishedEventPhotos(tags) {
+  return fetchTaggedImages(tags, true);
 }
 
 export function uploadPhoto(buffer) {

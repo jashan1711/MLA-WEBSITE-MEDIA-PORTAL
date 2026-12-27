@@ -57,15 +57,121 @@ test("health check is public and verifies database readiness", async () => {
   assert.deepEqual(await response.json(), { status: "ok" });
 });
 
-test("Render external URL is used for same-origin admin invitations", async () => {
-  const response = await request("/api/admin/invitations", {
+test("admins can create, reset, manage, and delete team accounts", async () => {
+  const memberEmail = "team-access@example.test";
+  const initialPassword = "pass1234";
+  const nonAdminCreate = await request("/api/admin/users", {
+    method: "POST",
+    body: { email: memberEmail, password: initialPassword, role: "contributor" },
+  });
+  assert.equal(nonAdminCreate.status, 403);
+  const weakPasswordCreate = await request("/api/admin/users", {
     method: "POST",
     asAdmin: true,
-    body: { email: "render-invite@example.test", role: "contributor" },
+    body: { email: memberEmail, password: "short7", role: "contributor" },
   });
-  assert.equal(response.status, 201);
-  const invitation = await response.json();
-  assert.equal(new URL(invitation.invite_url).origin, process.env.RENDER_EXTERNAL_URL);
+  assert.equal(weakPasswordCreate.status, 400);
+  const createResponse = await request("/api/admin/users", {
+    method: "POST",
+    asAdmin: true,
+    body: { email: memberEmail, password: initialPassword, display_name: "New teammate", role: "contributor" },
+  });
+  assert.equal(createResponse.status, 201);
+  const created = await createResponse.json();
+  assert.equal(created.user.role, "contributor");
+  assert.equal("password_hash" in created.user, false);
+  const storedPassword = db.prepare("SELECT password_hash FROM users WHERE id=?").get(created.user.id).password_hash;
+  assert.notEqual(storedPassword, initialPassword);
+
+  const initialLogin = await request("/api/auth/login", {
+    method: "POST",
+    authenticated: false,
+    headers: { Origin: process.env.RENDER_EXTERNAL_URL },
+    body: { email: memberEmail, password: initialPassword },
+  });
+  assert.equal(initialLogin.status, 200);
+  const initialSessionCookie = initialLogin.headers.get("set-cookie").split(";")[0];
+
+  const usersResponse = await request("/api/admin/users", { asAdmin: true });
+  const { users } = await usersResponse.json();
+  const teammate = users.find((user) => user.email === memberEmail);
+  assert.ok(teammate);
+  const roleResponse = await request(`/api/admin/users/${teammate.id}/role`, {
+    method: "PATCH",
+    asAdmin: true,
+    body: { role: "editor" },
+  });
+  assert.equal(roleResponse.status, 200);
+  const resetPassword = "newpass8";
+  const resetResponse = await request(`/api/admin/users/${teammate.id}/password`, {
+    method: "PATCH",
+    asAdmin: true,
+    body: { password: resetPassword },
+  });
+  assert.equal(resetResponse.status, 200);
+  const revokedInitialSession = await request("/api/me", {
+    authenticated: false,
+    headers: { Cookie: initialSessionCookie },
+  });
+  assert.equal(revokedInitialSession.status, 401);
+  const oldPasswordLogin = await request("/api/auth/login", {
+    method: "POST",
+    authenticated: false,
+    headers: { Origin: process.env.RENDER_EXTERNAL_URL },
+    body: { email: memberEmail, password: initialPassword },
+  });
+  assert.equal(oldPasswordLogin.status, 401);
+  const resetPasswordLogin = await request("/api/auth/login", {
+    method: "POST",
+    authenticated: false,
+    headers: { Origin: process.env.RENDER_EXTERNAL_URL },
+    body: { email: memberEmail, password: resetPassword },
+  });
+  assert.equal(resetPasswordLogin.status, 200);
+  const resetSessionCookie = resetPasswordLogin.headers.get("set-cookie").split(";")[0];
+
+  const disableResponse = await request(`/api/admin/users/${teammate.id}/disabled`, {
+    method: "PATCH",
+    asAdmin: true,
+    body: { disabled: true },
+  });
+  assert.equal(disableResponse.status, 200);
+  const disabledRoleResponse = await request(`/api/admin/users/${teammate.id}/role`, {
+    method: "PATCH",
+    asAdmin: true,
+    body: { role: "contributor" },
+  });
+  assert.equal(disabledRoleResponse.status, 404);
+  const enableResponse = await request(`/api/admin/users/${teammate.id}/disabled`, {
+    method: "PATCH",
+    asAdmin: true,
+    body: { disabled: false },
+  });
+  assert.equal(enableResponse.status, 200);
+  const selfDeleteResponse = await request(`/api/admin/users/${adminId}`, {
+    method: "DELETE",
+    asAdmin: true,
+  });
+  assert.equal(selfDeleteResponse.status, 400);
+  const deleteResponse = await request(`/api/admin/users/${teammate.id}`, {
+    method: "DELETE",
+    asAdmin: true,
+  });
+  assert.equal(deleteResponse.status, 200);
+  const usersAfterDelete = await request("/api/admin/users", { asAdmin: true });
+  assert.equal((await usersAfterDelete.json()).users.some((user) => user.id === teammate.id), false);
+  const deletedLogin = await request("/api/auth/login", {
+    method: "POST",
+    authenticated: false,
+    headers: { Origin: process.env.RENDER_EXTERNAL_URL },
+    body: { email: memberEmail, password: resetPassword },
+  });
+  assert.equal(deletedLogin.status, 401);
+  const revokedResetSession = await request("/api/me", {
+    authenticated: false,
+    headers: { Cookie: resetSessionCookie },
+  });
+  assert.equal(revokedResetSession.status, 401);
 });
 
 async function request(path, { method = "GET", body, authenticated = true, headers = {}, asEditor = false, asAdmin = false } = {}) {
@@ -300,18 +406,22 @@ test("public API returns only published records and omits ownership fields", asy
   assert.equal("status" in published, false);
 });
 
-test("direct photo publishing is editor-only and fails clearly without Cloudinary", async () => {
+test("contributors can upload photos but cannot publish or delete them", async () => {
   const contributorResponse = await request("/api/uploads/images", { method: "POST" });
-  assert.equal(contributorResponse.status, 403);
+  assert.equal(contributorResponse.status, 503);
+  assert.match((await contributorResponse.json()).error, /Cloudinary.*not configured/i);
   const contributorDelete = await request("/api/photos", {
     method: "DELETE", body: { public_id: "mla-media/photos/not-authorized" },
   });
   assert.equal(contributorDelete.status, 403);
+  const contributorPublication = await request("/api/photos/publication", {
+    method: "POST", body: { public_id: "mla-media/photos/not-authorized", published: false },
+  });
+  assert.equal(contributorPublication.status, 403);
   const contributorEventDelete = await request(`/api/event-photos/${randomUUID()}`, { method: "DELETE" });
   assert.equal(contributorEventDelete.status, 403);
-  const response = await request("/api/uploads/images", { method: "POST", asEditor: true });
-  assert.equal(response.status, 503);
-  assert.match((await response.json()).error, /Cloudinary.*not configured/i);
+  const editorResponse = await request("/api/uploads/images", { method: "POST", asEditor: true });
+  assert.equal(editorResponse.status, 503);
 });
 
 test("photo deletion fails without Cloudinary and keeps the registered item", async () => {
@@ -386,6 +496,64 @@ test("published photo API only returns images tagged for the public gallery", as
   assert.ok(db.prepare("SELECT published_at FROM photo_uploads WHERE public_id = ?").get("mla-media/photos/public-photo").published_at);
 });
 
+test("gallery and public photo API include existing Cloudinary gallery assets", async () => {
+  const publicId = "mla-media/photos/existing-cdn-photo";
+  const previous = {
+    apiKey: process.env.CLOUDINARY_API_KEY,
+    apiSecret: process.env.CLOUDINARY_API_SECRET,
+    expression: cloudinary.search.expression,
+  };
+  let searchExpression;
+  process.env.CLOUDINARY_API_KEY = "test-key";
+  process.env.CLOUDINARY_API_SECRET = "test-secret";
+  cloudinary.search.expression = (expression) => {
+    searchExpression = expression;
+    return {
+      with_field() { return this; },
+      sort_by() { return this; },
+      max_results() { return this; },
+      async execute() {
+        return {
+          resources: [{
+            public_id: publicId,
+            secure_url: `https://res.cloudinary.com/example-cloud/image/upload/${publicId}.jpg`,
+            width: 1200,
+            height: 800,
+            created_at: now,
+            tags: ["gallery-photos", "homepage"],
+          }],
+        };
+      },
+    };
+  };
+
+  try {
+    const response = await request("/api/v1/photos", { authenticated: false });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.data.length, 1);
+    assert.equal(result.data[0].public_id, publicId);
+    assert.deepEqual(result.data[0].tags, ["gallery-photos"]);
+    assert.match(searchExpression, /tags=gallery-photos/);
+
+    const galleryResponse = await request("/api/photos");
+    assert.equal(galleryResponse.status, 200);
+    const gallery = await galleryResponse.json();
+    assert.ok(gallery.photos.some((photo) => photo.public_id === publicId));
+    assert.equal(
+      db.prepare("SELECT uploaded_by FROM photo_uploads WHERE public_id=?").get(publicId).uploaded_by,
+      null,
+    );
+  } finally {
+    db.prepare("DELETE FROM photo_uploads WHERE public_id=?").run(publicId);
+    cloudinary.search.expression = previous.expression;
+    if (previous.apiKey === undefined) delete process.env.CLOUDINARY_API_KEY;
+    else process.env.CLOUDINARY_API_KEY = previous.apiKey;
+    if (previous.apiSecret === undefined) delete process.env.CLOUDINARY_API_SECRET;
+    else process.env.CLOUDINARY_API_SECRET = previous.apiSecret;
+  }
+});
+
 test("content list rejects invalid status and date filters", async () => {
   const status = await request("/api/content?type=photo&status=live");
   assert.equal(status.status, 400);
@@ -393,7 +561,7 @@ test("content list rejects invalid status and date filters", async () => {
   assert.equal(date.status, 400);
 });
 
-test("event content is created only through the event photos uploader", async () => {
+test("contributors can upload event photos but cannot create event content directly", async () => {
   const response = await request("/api/content", {
     method: "POST",
     body: {
@@ -404,7 +572,7 @@ test("event content is created only through the event photos uploader", async ()
   assert.match((await response.json()).error, /Event Photos uploader/i);
 
   const contributorUpload = await request("/api/uploads/event-photos", { method: "POST" });
-  assert.equal(contributorUpload.status, 403);
+  assert.equal(contributorUpload.status, 503);
   const missingCloudinary = await request("/api/uploads/event-photos", { method: "POST", asEditor: true });
   assert.equal(missingCloudinary.status, 503);
 });
@@ -412,7 +580,7 @@ test("event content is created only through the event photos uploader", async ()
 test("event photo uploads publish Cloudinary assets with the gallery and title tags", async () => {
   const baselineSettings = {
     photos: ["gallery-photos"],
-    event_photos: ["gallery-event"],
+    event_photos: ["gallery-event", "gallery-photos"],
     videos: ["gallery-videos"],
   };
   const customSettings = {
@@ -472,7 +640,6 @@ test("event photo uploads publish Cloudinary assets with the gallery and title t
       body.append("image", new Blob([png], { type: "image/png" }), "camp.png");
       const response = await request("/api/uploads/event-photos", {
         method: "POST",
-        asEditor: true,
         body,
       });
       const result = await response.json();
@@ -487,6 +654,12 @@ test("event photo uploads publish Cloudinary assets with the gallery and title t
     assert.deepEqual(uploadedContext, { event_title: "Community Health Camp" });
     assert.equal(result.event.title, "Community Health Camp");
     assert.equal(db.prepare("SELECT count(*) AS count FROM event_photo_assets").get().count, 2);
+
+    const contributorDelete = await request("/api/event-photos/photos", {
+      method: "DELETE",
+      body: { event_id: result.event.id, public_id: "mla-media/event-photos/camp-1" },
+    });
+    assert.equal(contributorDelete.status, 403);
 
     const deletePhoto = await request("/api/event-photos/photos", {
       method: "DELETE",
@@ -535,10 +708,96 @@ test("event photo uploads publish Cloudinary assets with the gallery and title t
   }
 });
 
+test("event gallery and public API import existing Cloudinary event photo sets", async () => {
+  const title = "Existing CDN Community Camp";
+  const titleTag = `ename-${title.toLowerCase().replaceAll(" ", "-")}`;
+  const publicIds = [
+    "mla-media/event-photos/existing-cdn-camp-1",
+    "mla-media/event-photos/existing-cdn-camp-2",
+  ];
+  const previous = {
+    apiKey: process.env.CLOUDINARY_API_KEY,
+    apiSecret: process.env.CLOUDINARY_API_SECRET,
+    expression: cloudinary.search.expression,
+  };
+  process.env.CLOUDINARY_API_KEY = "test-key";
+  process.env.CLOUDINARY_API_SECRET = "test-secret";
+  cloudinary.search.expression = (expression) => {
+    assert.match(expression, /tags=gallery-event/);
+    return {
+      with_field() { return this; },
+      sort_by() { return this; },
+      max_results() { return this; },
+      async execute() {
+        return {
+          resources: [
+            ...publicIds.map((publicId) => ({
+              public_id: publicId,
+              secure_url: `https://res.cloudinary.com/example-cloud/image/upload/${publicId}.jpg`,
+              width: 1200,
+              height: 800,
+              created_at: now,
+              tags: ["gallery-event", titleTag, "unrelated-tag"],
+              context: { custom: { event_title: title } },
+            })),
+            {
+              public_id: "mla-media/photos/not-an-event-album",
+              secure_url: "https://res.cloudinary.com/example-cloud/image/upload/mla-media/photos/not-an-event-album.jpg",
+              width: 1200,
+              height: 800,
+              created_at: now,
+              tags: ["gallery-photos"],
+            },
+          ],
+        };
+      },
+    };
+  };
+
+  try {
+    const response = await request("/api/v1/events", { authenticated: false });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    const imported = result.data.find((event) => event.title === title);
+    assert.ok(imported);
+    assert.equal(imported.event_tag, titleTag);
+    assert.deepEqual(imported.photos.map((photo) => photo.id).sort(), publicIds);
+    assert.deepEqual(imported.photos[0].tags, ["gallery-event", titleTag]);
+
+    const galleryResponse = await request("/api/event-photos");
+    assert.equal(galleryResponse.status, 200);
+    const gallery = await galleryResponse.json();
+    const album = gallery.events.find((event) => event.title === title);
+    assert.ok(album);
+    assert.equal(album.photo_count, 2);
+    assert.equal(db.prepare(
+      "SELECT json_extract(data_json, '$.cdn_imported') AS imported FROM content_items WHERE id=?",
+    ).get(album.id).imported, 1);
+    assert.equal(
+      db.prepare("SELECT count(*) AS count FROM event_photo_assets WHERE event_id=?").get(album.id).count,
+      2,
+    );
+  } finally {
+    const album = db.prepare(`
+      SELECT id FROM content_items
+      WHERE type='event' AND json_extract(data_json, '$.event_tag')=?
+    `).get(titleTag);
+    if (album) {
+      db.prepare("DELETE FROM event_photo_assets WHERE event_id=?").run(album.id);
+      db.prepare("DELETE FROM content_items WHERE id=?").run(album.id);
+    }
+    cloudinary.search.expression = previous.expression;
+    if (previous.apiKey === undefined) delete process.env.CLOUDINARY_API_KEY;
+    else process.env.CLOUDINARY_API_KEY = previous.apiKey;
+    if (previous.apiSecret === undefined) delete process.env.CLOUDINARY_API_SECRET;
+    else process.env.CLOUDINARY_API_SECRET = previous.apiSecret;
+  }
+});
+
 test("photo publication and deletion use the configured tag list", async () => {
   const baselineSettings = {
     photos: ["gallery-photos"],
-    event_photos: ["gallery-event"],
+    event_photos: ["gallery-event", "gallery-photos"],
     videos: ["gallery-videos"],
   };
   const customTags = ["portal-main", "staff-gallery"];
@@ -587,7 +846,7 @@ test("photo publication and deletion use the configured tag list", async () => {
     const body = new FormData();
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l24AAAAASUVORK5CYII=", "base64");
     body.append("image", new Blob([png], { type: "image/png" }), "configured.png");
-    const upload = await request("/api/uploads/images", { method: "POST", asEditor: true, body });
+    const upload = await request("/api/uploads/images", { method: "POST", body });
     assert.equal(upload.status, 201);
     assert.deepEqual(uploadTags, ["media-portal-draft"]);
     assert.equal(additions[0].tag, customTags.join(","));
@@ -595,6 +854,17 @@ test("photo publication and deletion use the configured tag list", async () => {
       JSON.parse(db.prepare("SELECT tags_json FROM photo_uploads WHERE public_id=?").get("mla-media/photos/configured").tags_json),
       customTags,
     );
+
+    const contributorUnpublish = await request("/api/photos/publication", {
+      method: "POST",
+      body: { public_id: "mla-media/photos/configured", published: false },
+    });
+    assert.equal(contributorUnpublish.status, 403);
+    const contributorDelete = await request("/api/photos", {
+      method: "DELETE",
+      body: { public_id: "mla-media/photos/configured" },
+    });
+    assert.equal(contributorDelete.status, 403);
 
     const unpublish = await request("/api/photos/publication", {
       method: "POST",
@@ -645,7 +915,7 @@ test("photo publication and deletion use the configured tag list", async () => {
 test("only admins can configure validated section tags", async () => {
   const defaults = {
     photos: ["gallery-photos"],
-    event_photos: ["gallery-event"],
+    event_photos: ["gallery-event", "gallery-photos"],
     videos: ["gallery-videos"],
   };
   const contributorRead = await request("/api/admin/settings");
@@ -728,18 +998,23 @@ test("public event API groups only published event photos", async () => {
     JSON.stringify({ event_tag: "private-camp" }), editorId, editorId, now, now, null,
   );
   const insertPhoto = db.prepare(`
-    INSERT INTO event_photo_assets(public_id,event_id,image_url,width,height,uploaded_by,created_at,tags_json)
-    VALUES (?,?,?,?,?,?,?,?)
+    INSERT INTO event_photo_assets(public_id,event_id,image_url,width,height,uploaded_by,created_at,tags_json,published_at)
+    VALUES (?,?,?,?,?,?,?,?,?)
   `);
   insertPhoto.run(
     "mla-media/event-photos/camp-1", eventId,
     "https://res.cloudinary.com/example-cloud/image/upload/mla-media/event-photos/camp-1.jpg",
-    1200, 800, editorId, now, JSON.stringify(["gallery-event", "community-health-camp"]),
+    1200, 800, editorId, now, JSON.stringify(["gallery-event", "community-health-camp"]), now,
+  );
+  insertPhoto.run(
+    "mla-media/event-photos/camp-unpublished", eventId,
+    "https://res.cloudinary.com/example-cloud/image/upload/mla-media/event-photos/camp-unpublished.jpg",
+    1200, 800, editorId, now, JSON.stringify(["gallery-event", "community-health-camp"]), null,
   );
   insertPhoto.run(
     "mla-media/event-photos/private-1", privateEventId,
     "https://res.cloudinary.com/example-cloud/image/upload/mla-media/event-photos/private-1.jpg",
-    1200, 800, editorId, now, JSON.stringify(["gallery-event", "private-camp"]),
+    1200, 800, editorId, now, JSON.stringify(["gallery-event", "private-camp"]), now,
   );
 
   const response = await request("/api/v1/events", { authenticated: false });
@@ -749,6 +1024,7 @@ test("public event API groups only published event photos", async () => {
   assert.equal(data[0].id, eventId);
   assert.equal(data[0].title, "Community health camp");
   assert.equal(data[0].event_tag, "community-health-camp");
+  assert.equal(data[0].photos.length, 1);
   assert.deepEqual(data[0].photos[0].tags, ["gallery-event", "community-health-camp"]);
   assert.equal("uploaded_by" in data[0].photos[0], false);
 
@@ -766,7 +1042,114 @@ test("public event API groups only published event photos", async () => {
   const privateGallery = await request("/api/event-photos");
   const { events } = await privateGallery.json();
   assert.equal(events.length, 1);
-  assert.equal(events[0].photo_count, 1);
+  assert.equal(events[0].photo_count, 2);
+});
+
+test("event photos can be unpublished, republished, and deleted", async () => {
+  const eventId = randomUUID();
+  const publicId = "mla-media/event-photos/event-controls";
+  const title = "Event photo controls";
+  const tags = ["gallery-event", "gallery-photos", "ename-event-photo-controls"];
+  db.prepare(`
+    INSERT INTO content_items(
+      id,type,status,title,slug,data_json,created_by,updated_by,created_at,updated_at,published_at
+    ) VALUES (?,'event','published',?,'event-photo-controls',?,?,?,?,?,?)
+  `).run(
+    eventId, title, JSON.stringify({ event_tag: tags.at(-1) }), editorId, editorId, now, now, now,
+  );
+  db.prepare(`
+    INSERT INTO event_photo_assets(
+      public_id,event_id,image_url,width,height,uploaded_by,created_at,tags_json,published_at
+    ) VALUES (?,?,?,?,?,?,?,?,?)
+  `).run(
+    publicId, eventId, `https://res.cloudinary.com/example-cloud/image/upload/${publicId}.jpg`,
+    1200, 800, editorId, now, JSON.stringify(tags), now,
+  );
+  const previous = {
+    cloudName: process.env.CLOUDINARY_CLOUD_NAME,
+    apiKey: process.env.CLOUDINARY_API_KEY,
+    apiSecret: process.env.CLOUDINARY_API_SECRET,
+    add: cloudinary.uploader.add_tag,
+    remove: cloudinary.uploader.remove_tag,
+  };
+  const additions = [];
+  const removals = [];
+  process.env.CLOUDINARY_CLOUD_NAME = "example-cloud";
+  process.env.CLOUDINARY_API_KEY = "test-key";
+  process.env.CLOUDINARY_API_SECRET = "test-secret";
+  cloudinary.uploader.add_tag = async (tag, ids) => { additions.push({ tag, ids }); };
+  cloudinary.uploader.remove_tag = async (tag, ids) => { removals.push({ tag, ids }); };
+
+  try {
+    const contributorUnpublish = await request("/api/event-photos/photos/publication", {
+      method: "POST",
+      body: { event_id: eventId, public_id: publicId, published: false },
+    });
+    assert.equal(contributorUnpublish.status, 403);
+    const contributorDelete = await request("/api/event-photos/photos", {
+      method: "DELETE",
+      body: { event_id: eventId, public_id: publicId },
+    });
+    assert.equal(contributorDelete.status, 403);
+
+    const unpublish = await request("/api/event-photos/photos/publication", {
+      method: "POST",
+      asEditor: true,
+      body: { event_id: eventId, public_id: publicId, published: false },
+    });
+    assert.equal(unpublish.status, 200);
+    assert.equal(removals[0].tag, tags.join(","));
+    assert.equal(additions[0].tag, "media-portal-draft");
+    assert.equal(
+      db.prepare("SELECT published_at FROM event_photo_assets WHERE public_id=?").get(publicId).published_at,
+      null,
+    );
+
+    delete process.env.CLOUDINARY_API_KEY;
+    delete process.env.CLOUDINARY_API_SECRET;
+    const publicResponse = await request("/api/v1/events", { authenticated: false });
+    assert.equal(publicResponse.status, 200);
+    assert.equal((await publicResponse.json()).data.some((event) => event.id === eventId), false);
+    const galleryResponse = await request("/api/event-photos");
+    const gallery = await galleryResponse.json();
+    const album = gallery.events.find((event) => event.id === eventId);
+    assert.equal(galleryResponse.status, 200);
+    assert.ok(album);
+    assert.equal(album.photos[0].published_at, null);
+    process.env.CLOUDINARY_API_KEY = "test-key";
+    process.env.CLOUDINARY_API_SECRET = "test-secret";
+
+    const republish = await request("/api/event-photos/photos/publication", {
+      method: "POST",
+      asEditor: true,
+      body: { event_id: eventId, public_id: publicId, published: true },
+    });
+    assert.equal(republish.status, 200);
+    assert.equal(additions[1].tag, tags.join(","));
+    assert.equal(removals[1].tag, "media-portal-draft");
+
+    const remove = await request("/api/event-photos/photos", {
+      method: "DELETE",
+      asEditor: true,
+      body: { event_id: eventId, public_id: publicId },
+    });
+    assert.equal(remove.status, 200);
+    assert.equal(removals[2].tag, tags.join(","));
+    assert.equal(additions[2].tag, "media-portal-draft");
+    assert.equal(db.prepare("SELECT 1 FROM event_photo_assets WHERE public_id=?").get(publicId), undefined);
+    assert.equal(db.prepare("SELECT 1 FROM content_items WHERE id=?").get(eventId), undefined);
+  } finally {
+    db.prepare("DELETE FROM event_photo_assets WHERE event_id=?").run(eventId);
+    db.prepare("DELETE FROM content_items WHERE id=?").run(eventId);
+    cloudinary.uploader.add_tag = previous.add;
+    cloudinary.uploader.remove_tag = previous.remove;
+    if (previous.cloudName === undefined) delete process.env.CLOUDINARY_CLOUD_NAME;
+    else process.env.CLOUDINARY_CLOUD_NAME = previous.cloudName;
+    if (previous.apiKey === undefined) delete process.env.CLOUDINARY_API_KEY;
+    else process.env.CLOUDINARY_API_KEY = previous.apiKey;
+    if (previous.apiSecret === undefined) delete process.env.CLOUDINARY_API_SECRET;
+    else process.env.CLOUDINARY_API_SECRET = previous.apiSecret;
+  }
 });
 
 test.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));

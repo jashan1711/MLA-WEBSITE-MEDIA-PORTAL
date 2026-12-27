@@ -146,9 +146,9 @@ td small { display: block; margin-top: 5px; color: #96a098; font-size: 10px; }
 .preview-copy h2, .preview-copy h3 { margin-top: 1.5em; }
 .video-frame { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 8px; background: #111; }
 .team-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(260px, .7fr); gap: 16px; }
-.team-panel, .invite-panel { min-width: 0; }
+.team-panel, .account-panel { min-width: 0; }
 .team-panel td select { min-width: 135px; min-height: 34px; padding: 5px 8px; font-size: 11px; }
-.team-actions { display: flex; gap: 8px; }
+.team-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .stack { display: flex; flex-direction: column; gap: 17px; }
 .media-tag-settings { display: grid; gap: 14px; }
 .media-tag-panel h2 { margin: 0; font-size: 17px; }
@@ -159,10 +159,7 @@ td small { display: block; margin-top: 5px; color: #96a098; font-size: 10px; }
 .tag-add-row { display: flex; align-items: flex-end; gap: 10px; }
 .tag-add-row label { width: min(100%, 400px); }
 .settings-form { max-width: 900px; }
-.invite-panel .muted { margin: -4px 0 20px; font-size: 12px; }
-.invite-result { margin-top: 16px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: #f9fbf9; overflow-wrap: anywhere; }
-.invite-result a { color: var(--green); text-decoration: underline; }
-.invite-result button { margin-top: 9px; }
+.account-panel > .muted { margin: -4px 0 20px; font-size: 12px; }
 .photo-upload-panel { margin-bottom: 18px; }
 .photo-drop-zone { position: relative; min-height: 220px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px; padding: 24px; border: 2px dashed #b9cbbd; border-radius: 12px; background: #fbfdfb; text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
 .photo-drop-zone:hover, .photo-drop-zone.drag-over { border-color: var(--green); background: var(--green-pale); }
@@ -184,15 +181,25 @@ td small { display: block; margin-top: 5px; color: #96a098; font-size: 10px; }
 .event-title-field { max-width: 520px; margin-bottom: 16px; }
 .event-album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
 .event-album-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: white; }
-.event-album-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 12px; }
+.event-album-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 13px 15px; cursor: pointer; list-style: none; }
+.event-album-heading::-webkit-details-marker { display: none; }
+.event-album-heading::marker { content: ""; }
+.event-album-heading::after { content: "⌄"; margin-left: auto; color: var(--muted); font-size: 15px; transition: transform .15s; }
+.event-album-card[open] > .event-album-heading::after { transform: rotate(180deg); }
 .event-album-heading strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.event-album-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; }
-.event-album-heading small { flex: 0 0 auto; color: var(--muted); font-size: 10px; }
-.event-album-images { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; background: #edf0ed; }
-.event-album-photo { position: relative; min-width: 0; }
-.event-album-images img { width: 100%; aspect-ratio: 1; object-fit: cover; background: #f2f5f2; }
-.event-photo-delete { position: absolute; right: 5px; bottom: 5px; padding: 5px 8px; border: 0; border-radius: 5px; color: white; background: #8c2525e8; font-size: 10px; font-weight: 700; }
-.event-photo-delete:hover { background: #761b1b; }
+.event-album-heading small { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
+.event-album-actions { display: flex; justify-content: flex-end; padding: 0 12px 9px; }
+.event-album-images { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 10px; background: #f6f8f6; }
+.event-album-more { display: block; margin: 0 auto; padding: 9px 12px 12px; }
+.event-album-photo { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: white; }
+.event-album-images img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: #f2f5f2; }
+.event-photo-actions { display: grid; gap: 7px; padding: 6px; border-top: 1px solid #edf0ed; }
+.event-photo-actions > .status { padding: 4px 7px; font-size: 9px; }
+.event-photo-buttons { display: flex; align-items: center; gap: 7px; }
+.event-photo-publish { min-width: 52px; min-height: 27px; padding: 4px 3px; border: 1px solid transparent; border-radius: 6px; color: white; background: var(--green); font-size: 9px; font-weight: 700; white-space: nowrap; transition: background .15s; }
+.event-photo-publish:hover { background: var(--green-dark); }
+.event-photo-delete { width: 26px; min-width: 26px; min-height: 27px; display: inline-grid; place-items: center; padding: 2px; border: 1px solid var(--red); border-radius: 6px; color: white; background: var(--red); font-size: 14px; line-height: 1; transition: background .15s, border-color .15s; }
+.event-photo-delete:hover { border-color: #962f2a; background: #962f2a; }
 .preview-dialog { width: min(92vw, 850px); max-height: 88vh; overflow-y: auto; padding: 24px; border: 1px solid var(--line); border-radius: 13px; color: var(--ink); }
 .preview-dialog::backdrop { background: #14251dcc; }
 .dialog-close { display: flex; justify-content: flex-end; }
